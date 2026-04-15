@@ -6,7 +6,7 @@ A showcase of all Project Think features, built with `@cloudflare/think`.
 
 - **Think base class** — `getModel()`, `configureSession()`, `getTools()`, `maxSteps` for a batteries-included agent
 - **Built-in workspace** — file tools (read, write, edit, find, grep, delete) auto-wired on every turn
-- **Sandboxed code execution** — `createExecuteTool` lets the LLM write and run JavaScript in a Dynamic Worker via `@cloudflare/codemode`
+- **Sandboxed code execution** — `createExecuteTool` lets the LLM write and run JavaScript in a Dynamic Worker with `state.*` filesystem access and `git.*` repo operations
 - **Self-authored extensions** — `extensionLoader` + `createExtensionTools` let the agent create new tools at runtime
 - **Persistent memory** — context blocks (`soul`, `memory`) the model can read and write across sessions
 - **Non-destructive compaction** — older messages summarized when context overflows, originals preserved
@@ -50,7 +50,7 @@ export class MyAssistant extends Think<Env, AgentConfig> {
   }
   getTools() {
     return {
-      execute: createExecuteTool({ ... }),
+      execute: createExecuteTool({ workspace: this.workspace, git: true, ... }),
       ...createExtensionTools({ ... }),
       getWeather: tool({ ... }),
       calculate: tool({ needsApproval: ..., ... })

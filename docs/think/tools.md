@@ -200,7 +200,6 @@ npm install @cloudflare/codemode
 ```typescript
 import { Think } from "@cloudflare/think";
 import { createExecuteTool } from "@cloudflare/think/tools/execute";
-import { createWorkspaceTools } from "@cloudflare/think/tools/workspace";
 
 export class MyAgent extends Think<Env> {
   getModel() {
@@ -210,7 +209,7 @@ export class MyAgent extends Think<Env> {
   getTools() {
     return {
       execute: createExecuteTool({
-        tools: createWorkspaceTools(this.workspace),
+        workspace: this.workspace,
         loader: this.env.LOADER
       })
     };
@@ -226,7 +225,28 @@ Add the `worker_loaders` binding in `wrangler.jsonc`:
 }
 ```
 
-The sandbox has access to `codemode.*` tool calls. For richer filesystem access, pass a `state` backend:
+The simplest Think setup is `workspace: this.workspace`, which exposes the durable filesystem as `state.*` inside the sandbox:
+
+```typescript
+createExecuteTool({
+  workspace: this.workspace,
+  loader: this.env.LOADER
+});
+// sandbox: state.readFile(), state.planEdits(), state.writeJson(), ...
+```
+
+Enable git-aware repo workflows with `git: true` or pass a token for authenticated clone/fetch/push:
+
+```typescript
+createExecuteTool({
+  workspace: this.workspace,
+  git: { token: this.env.GITHUB_TOKEN },
+  loader: this.env.LOADER
+});
+// sandbox: state.* AND git.status(), git.diff(), git.commit(), git.push(), ...
+```
+
+If you already have a custom backend, pass `state` directly. `tools` remains available for domain-specific helpers under `codemode.*`:
 
 ```typescript
 import { createWorkspaceStateBackend } from "@cloudflare/shell";
@@ -309,7 +329,7 @@ export class ResearchAgent extends Think<Env> {
       }),
       // Run sandboxed code against workspace files
       execute: createExecuteTool({
-        tools: createWorkspaceTools(this.workspace),
+        workspace: this.workspace,
         loader: this.env.LOADER
       })
     };

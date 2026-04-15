@@ -2,17 +2,53 @@ import type { ToolSet } from "ai";
 import { createCodeTool } from "@cloudflare/codemode/ai";
 import { DynamicWorkerExecutor } from "@cloudflare/codemode";
 import type { Executor, ToolProvider } from "@cloudflare/codemode";
-import type { StateBackend } from "@cloudflare/shell";
+import { createWorkspaceStateBackend } from "@cloudflare/shell";
+import type { StateBackend, Workspace } from "@cloudflare/shell";
+import { gitTools } from "@cloudflare/shell/git";
 import { stateToolsFromBackend } from "@cloudflare/shell/workers";
+
+export interface ExecuteGitOptions {
+  /**
+   * Default directory for git operations. Defaults to `/`.
+   */
+  dir?: string;
+
+  /**
+   * Auth token auto-injected into clone/fetch/pull/push when omitted
+   * in the sandboxed git call.
+   */
+  token?: string;
+}
 
 export interface CreateExecuteToolOptions {
   /**
    * The tools available inside the sandboxed code as `codemode.*`.
    *
-   * Typically the workspace tools from `createWorkspaceTools()`,
-   * but can include any AI SDK tools with `execute` functions.
+   * Optional. When omitted, the sandbox still gets `state.*`, `git.*`,
+   * and any named providers you register below.
    */
-  tools: ToolSet;
+  tools?: ToolSet;
+
+  /**
+   * Workspace to expose as `state.*` inside the sandbox.
+   *
+   * This is a convenience wrapper around `createWorkspaceStateBackend()`
+   * for the common Think case.
+   *
+   * Use `workspace` when the sandbox should operate on the agent's
+   * durable filesystem. Use `state` when you already have a custom
+   * backend. Pass only one of `workspace` or `state`.
+   *
+   * @example
+   * ```ts
+   * createExecuteTool({
+   *   workspace: this.workspace,
+   *   loader: this.env.LOADER
+   * });
+   * // sandbox: state.readFile(), state.planEdits(), state.writeJson(), ...
+   * ```
+   */
+  workspace?: Workspace;
 
   /**
    * Optional StateBackend to expose as `state.*` inside the sandbox.
@@ -40,8 +76,26 @@ export interface CreateExecuteToolOptions {
   state?: StateBackend;
 
   /**
-   * Additional tool providers for the sandbox beyond the default tools and state.
-   * Each provider adds a named namespace alongside `codemode.*` and `state.*`.
+   * Optional git provider to expose as `git.*` inside the sandbox.
+   *
+   * Requires `workspace`, since git commands operate on the workspace
+   * filesystem.
+   *
+   * @example
+   * ```ts
+   * createExecuteTool({
+   *   workspace: this.workspace,
+   *   git: { token: this.env.GITHUB_TOKEN },
+   *   loader: this.env.LOADER
+   * });
+   * // sandbox: git.status(), git.diff(), git.commit(), git.push(), ...
+   * ```
+   */
+  git?: boolean | ExecuteGitOptions;
+
+  /**
+   * Additional named tool providers for the sandbox beyond the default
+   * `codemode.*`, `state.*`, and `git.*` namespaces.
    */
   providers?: ToolProvider[];
 
@@ -95,8 +149,46 @@ export interface CreateExecuteToolOptions {
  * Code runs in an isolated Worker via `DynamicWorkerExecutor` — external
  * network access is blocked by default.
  *
- * Pass `state` to also expose the full `state.*` filesystem API alongside
- * `codemode.*`:
+ * Think users will usually want one of these setups:
+ *
+ * - `workspace` for `state.*` access to the agent's durable filesystem
+ * - `workspace` + `git` for coding-agent repo workflows
+ * - `tools` for domain-specific `codemode.*` helpers
+ * - `state` when you already have a custom backend
+ *
+ * Pass `workspace` for the common Think case:
+ *
+ * @example
+ * ```ts
+ * getTools() {
+ *   return {
+ *     execute: createExecuteTool({
+ *       workspace: this.workspace,
+ *       loader: this.env.LOADER
+ *     })
+ *   };
+ * }
+ * // sandbox: state.readFile(), state.planEdits(), state.writeJson(), ...
+ * ```
+ *
+ * Add git for repository-aware workflows:
+ *
+ * @example
+ * ```ts
+ * getTools() {
+ *   return {
+ *     execute: createExecuteTool({
+ *       workspace: this.workspace,
+ *       git: { token: this.env.GITHUB_TOKEN },
+ *       loader: this.env.LOADER
+ *     })
+ *   };
+ * }
+ * // sandbox: state.* AND git.*
+ * ```
+ *
+ * Pass `state` to expose the full `state.*` filesystem API alongside
+ * optional `codemode.*` helpers:
  *
  * @example
  * ```ts
@@ -109,10 +201,10 @@ export interface CreateExecuteToolOptions {
  *   return {
  *     ...workspaceTools,
  *     execute: createExecuteTool({
- *       tools: myDomainTools,  // codemode.* — non-filesystem tools
- *       state: backend,        // state.* — full filesystem API
- *       loader: this.env.LOADER,
- *     }),
+ *       tools: myDomainTools, // codemode.* — non-filesystem tools
+ *       state: backend, // state.* — full filesystem API
+ *       loader: this.env.LOADER
+ *     })
  *   };
  * }
  * ```
@@ -121,7 +213,7 @@ export interface CreateExecuteToolOptions {
  * ```ts
  * createExecuteTool({
  *   tools: myTools,
- *   loader: this.env.LOADER,
+ *   loader: this.env.LOADER
  * });
  * ```
  *
@@ -131,14 +223,26 @@ export interface CreateExecuteToolOptions {
  *
  * const executor = new DynamicWorkerExecutor({
  *   loader: this.env.LOADER,
- *   timeout: 60000,
+ *   timeout: 60000
  * });
  *
  * createExecuteTool({ tools: myTools, executor });
  * ```
  */
 export function createExecuteTool(options: CreateExecuteToolOptions) {
-  const { tools, description, state } = options;
+  const description = options.description;
+
+  if (options.workspace && options.state) {
+    throw new Error(
+      "createExecuteTool accepts either `workspace` or `state`, not both."
+    );
+  }
+
+  if (options.git && !options.workspace) {
+    throw new Error(
+      "createExecuteTool requires `workspace` when `git` is enabled."
+    );
+  }
 
   let executor: Executor;
   if (options.executor) {
@@ -155,12 +259,43 @@ export function createExecuteTool(options: CreateExecuteToolOptions) {
     );
   }
 
-  const providers: ToolProvider[] = [
-    { tools }, // default "codemode" namespace
-    ...(options.providers ?? [])
-  ];
+  const state =
+    options.state ??
+    (options.workspace
+      ? createWorkspaceStateBackend(options.workspace)
+      : undefined);
+
+  const providers: ToolProvider[] = [{ tools: options.tools ?? {} }];
+  const reservedNames = new Set<string>(["codemode"]);
+
   if (state) {
     providers.push(stateToolsFromBackend(state));
+    reservedNames.add("state");
+  }
+
+  if (options.git && options.workspace) {
+    providers.push(
+      gitTools(
+        options.workspace,
+        options.git === true ? undefined : options.git
+      )
+    );
+    reservedNames.add("git");
+  }
+
+  for (const provider of options.providers ?? []) {
+    if (!provider.name) {
+      throw new Error(
+        "createExecuteTool additional providers must set `name`; unnamed providers collide with the default `codemode` namespace."
+      );
+    }
+    if (reservedNames.has(provider.name)) {
+      throw new Error(
+        `createExecuteTool provider name "${provider.name}" collides with an existing namespace.`
+      );
+    }
+    reservedNames.add(provider.name);
+    providers.push(provider);
   }
 
   return createCodeTool({ tools: providers, executor, description });

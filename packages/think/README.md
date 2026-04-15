@@ -252,7 +252,11 @@ import { createExecuteTool } from "@cloudflare/think/tools/execute";
 
 getTools() {
   return {
-    execute: createExecuteTool({ tools: wsTools, loader: this.env.LOADER })
+    execute: createExecuteTool({
+      workspace: this.workspace,
+      git: true,
+      loader: this.env.LOADER
+    })
   };
 }
 ```

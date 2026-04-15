@@ -21,7 +21,6 @@ import { createWorkersAI } from "workers-ai-provider";
 import { routeAgentRequest, callable } from "agents";
 import { Think, Session } from "@cloudflare/think";
 import { createExecuteTool } from "@cloudflare/think/tools/execute";
-import { createWorkspaceTools } from "@cloudflare/think/tools/workspace";
 import { createExtensionTools } from "@cloudflare/think/tools/extensions";
 import { createCompactFunction } from "agents/experimental/memory/utils";
 import { AgentSearchProvider } from "agents/experimental/memory/session";
@@ -72,7 +71,7 @@ export class MyAssistant extends Think<Env, AgentConfig> {
             `${persona}
 
 Be concise. Prefer short, direct answers over lengthy explanations.
-The execute tool runs JavaScript you write in a sandboxed environment. Use it for multi-file operations, data transformations, or any task that would require many sequential tool calls.
+The execute tool runs JavaScript you write in a sandboxed environment with access to state.* for coordinated filesystem work and git.* for repository operations. Use it for multi-file edits, repo inspection, data transformations, or any task that would require many sequential tool calls.
 You can create extensions: new tools that persist across conversations. Offer to create one when a recurring task would benefit from it.
 When you learn something about the user or their project, save it to memory.`
         }
@@ -107,7 +106,8 @@ When you learn something about the user or their project, save it to memory.`
 
     return {
       execute: createExecuteTool({
-        tools: createWorkspaceTools(this.workspace),
+        workspace: this.workspace,
+        git: true,
         loader: this.env.LOADER
       }),
 
